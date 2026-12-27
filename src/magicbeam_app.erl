@@ -50,6 +50,10 @@ start_ssh() ->
                                         {user_dir, SshPath},
                                         {preferred_algorithms, [{public_key, ['ssh-ed25519']}]},
                                         {nodelay, true},
+                                        {connectfun,
+                                         fun shellbeam_keys:connectfun/3},
+                                        {disconnectfun,
+                                         fun shellbeam_keys:disconnectfun/1},
                                         {shell, ShellFun}
                                        ]) of
                 {ok, Pid} ->
@@ -62,18 +66,45 @@ start_ssh() ->
             end
     end.
 
-%% Build the SSH shell function. If shell_mfa is configured (as
-%% {Module, Function, Args}), use that -- the MFA should call
-%% shellbeam:start_shell/2 internally. Otherwise fall back to the
-%% legacy SHELLBEAM_MODULES + SHELLBEAM_PROMPT config path.
+%% Build the SSH shell function. shell_session_mfa takes precedence and is
+%% applied as Module:Function(Args ++ [Session]); shell_mfa gets only its
+%% configured arguments. With neither set, SHELLBEAM_MODULES and
+%% SHELLBEAM_PROMPT are used, with Session in the start_shell/3 options.
 shell_fun() ->
-    case magicbeam_util:appenv(shell_mfa, undefined) of
-        {M, F, A} when is_atom(M), is_atom(F), is_list(A) ->
+    case {mfa_appenv(shell_session_mfa), mfa_appenv(shell_mfa)} of
+        {{M, F, A}, _} ->
+            fun(User, PeerAddr) ->
+                Session = session(User, PeerAddr),
+                spawn(fun() -> apply(M, F, A ++ [Session]) end)
+            end;
+        {undefined, {M, F, A}} ->
             fun(_, _) -> spawn(fun() -> apply(M, F, A) end) end;
-        _ ->
-            fun(_, _) -> spawn(fun() ->
-                shellbeam:start_shell(?SHELLBEAM_MODULES, ?SHELLBEAM_PROMPT)
-            end) end
+        {undefined, undefined} ->
+            fun(User, PeerAddr) ->
+                Session = session(User, PeerAddr),
+                spawn(fun() ->
+                    shellbeam:start_shell(
+                        ?SHELLBEAM_MODULES, ?SHELLBEAM_PROMPT,
+                        #{session => Session})
+                end)
+            end
+    end.
+
+%% The fingerprint is taken, not read, so no row outlives its shell.
+session(User, PeerAddr) ->
+    #{user => User,
+      peer => PeerAddr,
+      key_fingerprint => shellbeam_keys:take_fingerprint(User, PeerAddr)}.
+
+mfa_appenv(Key) ->
+    case magicbeam_util:appenv(Key, undefined) of
+        undefined ->
+            undefined;
+        {M, F, A} = MFA when is_atom(M), is_atom(F), is_list(A) ->
+            MFA;
+        Malformed ->
+            ?error("ignoring malformed ~p: ~p", [Key, Malformed]),
+            undefined
     end.
 
 restart_ssh() ->

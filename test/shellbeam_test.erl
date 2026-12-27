@@ -767,3 +767,29 @@ ets_toplevel_completion_regression_test() ->
     ?assert(lists:member("list", SubAlts)),
     ets:delete(Tab).
 
+arg_completions_for_a_known_type_test() ->
+    ?assertEqual(
+        ["amber", "azure"],
+        shellbeam:fetch_arg_completions(colour, [partial_mod()])).
+
+arg_completions_for_an_unknown_type_test() ->
+    ?assertEqual(
+        [], shellbeam:fetch_arg_completions(no_such_type, [partial_mod()])).
+
+arg_completions_fault_is_not_swallowed_test() ->
+    ?assertError(
+        deliberate_completion_fault,
+        shellbeam:fetch_arg_completions(fuse, [partial_mod()])).
+
+%% A function_clause one frame below arg_completions/1 is a callback fault,
+%% not a declined type.
+arg_completions_nested_function_clause_is_not_swallowed_test() ->
+    ?assertError(
+        function_clause,
+        shellbeam:fetch_arg_completions(well, [partial_mod()])).
+
+%% function_exported/3 answers false for a module that is not loaded yet.
+partial_mod() ->
+    {module, Mod} = code:ensure_loaded(shellbeam_test_partial_mod),
+    Mod.
+

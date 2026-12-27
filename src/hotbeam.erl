@@ -208,15 +208,30 @@ reload_mod(#hotbeam{mod = Mod} = HB, #hotbeam_state{hotload_count = HC, beams = 
 hotload_callback(Mod) ->
     case {exported, erlang:function_exported(Mod, hotload, 0)} of
         {exported, false} -> ok;
-        {exported, true} ->
-            try Mod:hotload() of
-                ok -> ok;
-                _R ->
-                    ok = ?warn("unable to execute ~p:hotload()", [Mod])
-            catch
-                _:_R2 ->
-                    ok = ?warn("unable to execute ~p:hotload()", [Mod])
-            end
+        {exported, true} -> await_hotload(Mod, spawn_hotload(Mod))
+    end.
+
+%% @private The hook is third-party code, so it gets its own monitored
+%% process and its crash report stays intact.
+spawn_hotload(Mod) ->
+    Caller = self(),
+    spawn_monitor(fun() -> Caller ! {hotload, self(), Mod:hotload()} end).
+
+%% @private Bounded so a hook that never returns stalls only its own reload.
+await_hotload(Mod, {Pid, Monitor}) ->
+    receive
+        {hotload, Pid, ok} ->
+            true = erlang:demonitor(Monitor, [flush]),
+            ok;
+        {hotload, Pid, Other} ->
+            true = erlang:demonitor(Monitor, [flush]),
+            ?warn("~p:hotload() returned ~p", [Mod, Other]);
+        {'DOWN', Monitor, process, Pid, Reason} ->
+            ?warn("~p:hotload() failed: ~p", [Mod, Reason])
+    after ?HOTBEAM_HOTLOAD_TIMEOUT ->
+        true = erlang:demonitor(Monitor, [flush]),
+        true = exit(Pid, kill),
+        ?warn("~p:hotload() did not finish in time", [Mod])
     end.
 
 %% @private

@@ -319,13 +319,19 @@ error_out(F, A) ->
     normal_out(colour(red, "Problems: ") ++ F, A).
 
 normal_out(F, A) ->
-    F2 = upgrade_tilde_s(F),
-    try io:format(F2 ++ "~n", A) of
+    try io:format(upgrade_tilde_s(F) ++ "~n", A) of
         ok -> ok
     catch
-        _:E ->
-            ?error("normal_out exception ~p ~p - ~p", [F, A, E]),
-            error_out("Exception while handling output", [])
+        %% The io device is gone, so the channel is closed and the session
+        %% is over. Reporting that through the same device would loop.
+        error:terminated ->
+            exit(normal);
+        %% A format string that does not match its arguments is a caller
+        %% bug. put_chars/1 interprets no format, so reporting it on the
+        %% shell cannot fail the same way.
+        error:badarg:Stack ->
+            ?error("bad format string ~p with ~p: ~p", [F, A, Stack]),
+            io:put_chars("Problems: output format error\n")
     end.
 
 %% @doc Rewrite ~s control sequences to ~ts, preserving field-width
@@ -623,13 +629,23 @@ expand_subshell_commands(Commands) ->
 fetch_arg_completions(Type, Modules) ->
     lists:usort(lists:flatmap(fun(Mod) ->
         case erlang:function_exported(Mod, arg_completions, 1) of
-            true ->
-                try Mod:arg_completions(Type)
-                catch _:_ -> []
-                end;
+            true -> arg_completions(Mod, Type);
             false -> []
         end
     end, Modules)).
+
+arg_completions(Mod, Type) ->
+    try Mod:arg_completions(Type)
+    catch
+        error:function_clause:Stack -> declined(Mod, Type, Stack)
+    end.
+
+%% A module with no clause for this type simply has no completions for it;
+%% a function_clause raised deeper in is a fault in the callback.
+declined(Mod, Type, [{Mod, arg_completions, [Type], _} | _]) ->
+    [];
+declined(_Mod, _Type, Stack) ->
+    erlang:raise(error, function_clause, Stack).
 
 %% Given a partial string and a list of candidates, compute the completion.
 complete_from_list(_Partial, []) ->

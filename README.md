@@ -72,11 +72,13 @@ thunderbeam_force_app          | list of atoms | `[]`
 hotbeam_enabled                | bool          | `false`
 hotbeam_compile                | bool          | `false`
 hotbeam_apps                   | list of atoms | `[]`
+hotbeam_hotload_timeout        | integer (ms)  | `5000`
 callback                       | atom          | `undefined`
 shellbeam_ansi                 | bool          | `false`
 shellbeam_modules              | list of atoms | `[magicbeam_shell]`
 shellbeam_prompt               | string/list   | `<node()> magicbeam shell`
 shell_mfa                      | `{M,F,A}`     | `undefined` (see note)
+shell_session_mfa              | `{M,F,A}`     | `undefined` (see note)
 ssh                            | bool          | `true`
 ssh_port                       | integer       | `4422`
 ssh_path                       | string/list   | *see note
@@ -96,6 +98,12 @@ For thunderbeam, the configuration is interpreted as follows
 For hotbeam the configuration is interpreted as follows
 * Source files are only monitored if hotbeam_compile is true
 * Only modules in the applications listed in hotbeam_apps are monitored
+* After reloading a module, hotbeam calls its `hotload/0` function if it
+  exports one. That function runs in its own monitored process, so a crash
+  there is reported with its own crash report and leaves hotbeam running.
+  hotbeam waits for it, because the hook exists to let the application
+  settle before the next reload, but only until hotbeam_hotload_timeout; a
+  hook that blocks delays its own reload rather than every reload after it.
 
 For shellbeam the configuration is interpreted as follows
 * Specified modules are used to determine loaded commands for top level shell
@@ -113,6 +121,29 @@ For shellbeam the configuration is interpreted as follows
   downstream applications route SSH shells to their own setup code without
   replacing shellbeam. When unset, shellbeam uses `shellbeam_modules` +
   `shellbeam_prompt` directly.
+* `shell_session_mfa` does the same, and additionally tells the shell which
+  connection it belongs to. It is applied as `M:F(A ++ [Session])`, where
+  `Session` is a map:
+
+```erlang
+#{user => "alice",
+  peer => {{192,168,1,20}, 54321},
+  key_fingerprint => "SHA256:3mTB0e/p9Wl8t2q4r6..." | undefined}
+```
+
+  `key_fingerprint` is the SHA-256 fingerprint of the public key that
+  authenticated the connection, in the format `ssh-keygen -lf` prints, or
+  `undefined` if the connection did not authenticate with a public key. It is
+  reported only after the key's signature has been verified, so it identifies a
+  key the client proved it holds the private half of. Resolving a fingerprint
+  to an identity, and deciding what that identity may do, is left to the
+  application.
+
+  `shell_session_mfa` takes precedence over `shell_mfa`. `shell_mfa` keeps its
+  original fixed-argument form and is told nothing about the connection, so
+  existing configurations are unaffected. With neither set, the
+  `shellbeam_modules` + `shellbeam_prompt` path receives the same map as
+  `#{session => Session}` in the `start_shell/3` options.
 
 As the SSH server is loaded during execution of the OTP application callback
 the configuration is not loaded via the hook. This must be specified as OTP
@@ -123,6 +154,10 @@ application environment config. The configuration is interpreted as follows
   by the user's home directory followed by /tmp. The suffix '.magicbeam' will
   be appended to any automatically interpreted path. If the host keys do not
   exist then they will be created. Be sure to create an authorized_keys file!
+* authorized_keys is read a line at a time. A line SSH cannot decode -- a
+  hardware-token `sk-*` key, an `ssh-dss` key, or a corrupted one -- is logged
+  with its line number and skipped, and the remaining keys still work. The log
+  names only the failure class, never the line's contents.
 
 Integration
 --------------------------------------------------------------------------------

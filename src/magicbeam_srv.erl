@@ -50,8 +50,15 @@ code_change(_Old, State, _Extra) -> {ok, State}.
 terminate(_Reason, #state{callback = undefined}) -> ok;
 terminate(_Reason, #state{callback = Mod, state = CBState}) ->
     try Mod:terminate(CBState)
-    catch _:_ -> ok % so dirty
+    catch
+        error:undef:Stack -> p_hook_unloaded(Mod, CBState, Stack)
     end.
+
+%% The hook module can already be unloaded by the time magicbeam shuts
+%% down. An undef from deeper inside the hook is its own fault.
+p_hook_unloaded(Mod, CBState, [{Mod, terminate, [CBState], _} | _]) -> ok;
+p_hook_unloaded(_Mod, _CBState, Stack) ->
+    erlang:raise(error, undef, Stack).
 
 p_cfgget(Key, Default, #state{callback = undefined} = State) -> {magicbeam_util:appenv(Key, Default), State};
 p_cfgget(Key, Default, #state{callback = Mod, state = CBState} = State) ->
